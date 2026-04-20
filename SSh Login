@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""
+SSH Failed Login Monitor
+Author: Jaylan McCoy
+
+Reads a Linux auth log, finds failed SSH login attempts,
+counts them by IP address, and exports suspicious activity to CSV.
+
+Works best with logs like:
+- /var/log/auth.log (Debian/Ubuntu)
+- /var/log/secure (RHEL/CentOS)
+
+Usage:
+    python ssh_failed_login_monitor.py --log /var/log/auth.log --threshold 5
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import os
+import re
+from collections import Counter
+from dataclasses import dataclass
+
+
+FAILED_SSH_PATTERN = re.compile(
+    r"Failed password for (?:invalid user )?.* from (\d+\.\d+\.\d+\.\d+)"
+)
+
+
+@dataclass
+class Alert:
+    ip_address: str
+    failed_attempts: int
+
+
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Monitor failed SSH login attempts.")
+    parser.add_argument(
+        "--log",
+        required=True,
+        help="Path to the Linux authentication log file."
+    )
+    parser.add_argument(
+        "--threshold",
+        type=int,
+        default=5,
+        help="Minimum failed attempts before flagging an IP. Default is 5."
+    )
+    parser.add_argument(
+        "--output",
+        default="ssh_failed_login_report.csv",
+        help="CSV output file name."
+    )
+    return parser.parse_args()
+
+
+def extract_failed_logins(log_path: str) -> Counter:
+    ip_counter: Counter = Counter()
+
+    with open(log_path, "r", encoding="utf-8", errors="ignore") as log_file:
+        for line in log_file:
+            match = FAILED_SSH_PATTERN.search(line)
+            if match:
+                ip_address = match.group(1)
+                ip_counter[ip_address] += 1
+
+    return ip_counter
+
+
+def build_alerts(ip_counter: Counter, threshold: int) -> list[Alert]:
+    alerts: list[Alert] = []
+
+    for ip_address, count in ip_counter.items():
+        if count >= threshold:
+            alerts.append(Alert(ip_address=ip_address, failed_attempts=count))
+
+    alerts.sort(key=lambda alert: alert.failed_attempts, reverse=True)
+    return alerts
+
+
+def save_to_csv(alerts: list[Alert], output_file: str) -> None:
+    with open(output_file, "w", newline="", encoding="utf-8") as csv_file:
+        writer = csv.writer(csv_file)
+        writer.writerow(["IP Address", "Failed Attempts"])
+
+        for alert in alerts:
+            writer.writerow([alert.ip_address, alert.failed_attempts])
+
+
+def print_summary(alerts: list[Alert], total_ips: int, threshold: int) -> None:
+    print("\n=== SSH Failed Login Monitor ===")
+    print(f"Unique IPs with failed attempts: {total_ips}")
+    print(f"Threshold for alerting: {threshold}")
+
+    if not alerts:
+        print("No suspicious IPs found.\n")
+        return
+
+    print("\nSuspicious IPs:")
+    for alert in alerts:
+        print(f"- {alert.ip_address}: {alert.failed_attempts} failed attempts")
+    print()
+
+
+def main() -> None:
+    args = parse_arguments()
+
+    if not os.path.exists(args.log):
+        print(f"Error: log file not found -> {args.log}")
+        return
+
+    ip_counter = extract_failed_logins(args.log)
+    alerts = build_alerts(ip_counter, args.threshold)
+
+    print_summary(alerts, len(ip_counter), args.threshold)
+    save_to_csv(alerts, args.output)
+    print(f"Report saved to: {args.output}")
+
+
+if __name__ == "__main__":
+    main()
